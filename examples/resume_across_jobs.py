@@ -22,9 +22,10 @@ from bucket_cache import bucket_cache
 CACHE_LOCATION = os.environ["CACHE_LOCATION"]
 ITEMS = int(os.environ.get("ITEMS", "20"))
 SECONDS_PER_ITEM = float(os.environ.get("SECONDS_PER_ITEM", "1"))
+FLUSH_EVERY = int(os.environ.get("FLUSH_EVERY", "1"))
 
 
-@bucket_cache(CACHE_LOCATION, version="1")
+@bucket_cache(CACHE_LOCATION, flush_every=FLUSH_EVERY)
 def expensive(item: int) -> dict:
     """Stand-in for a model call, an OCR page or an embedding batch."""
     time.sleep(SECONDS_PER_ITEM)
@@ -33,6 +34,7 @@ def expensive(item: int) -> dict:
 
 started = time.time()
 results = [expensive(item) for item in range(ITEMS)]
+expensive.flush()
 elapsed = time.time() - started
 
 assert [result["square"] for result in results] == [item * item for item in range(ITEMS)]

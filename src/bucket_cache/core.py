@@ -9,6 +9,7 @@ and does not run the function.
 from __future__ import annotations
 
 import ast
+import atexit
 import functools
 import hashlib
 import inspect
@@ -24,7 +25,7 @@ from typing import Any, NamedTuple
 
 import fsspec
 import joblib
-from huggingface_hub import HfFileSystem
+from huggingface_hub import HfApi, HfFileSystem
 from huggingface_hub.errors import EntryNotFoundError
 
 logger = logging.getLogger("bucket_cache")
@@ -165,6 +166,7 @@ def bucket_cache(
     serializer: str | Serializer = "json",
     name: str | None = None,
     key: Callable[..., Any] | None = None,
+    flush_every: int = 1,
 ) -> Callable[[Callable], Callable]:
     """Cache a function's results as objects under ``location``.
 
@@ -186,9 +188,17 @@ def bucket_cache(
             and returns a value identifying the call. Use it when an argument
             cannot be pickled, or when only some arguments affect the result.
 
+        flush_every: How many new results to collect before they are uploaded.
+            With the default of 1, each result is uploaded as soon as it is
+            computed. With a larger number, results are held in memory and
+            uploaded together in one call, which costs much less per result on
+            a bucket. Held results are also uploaded when the process exits
+            normally and when ``flush()`` is called. A process that is killed
+            loses the results it was still holding.
+
     The decorated function gains ``cache_path(*args, **kwargs)``,
-    ``is_cached(*args, **kwargs)``, ``cache_info()`` and the string
-    ``cache_version``. The original function
+    ``is_cached(*args, **kwargs)``, ``cache_info()``, ``flush()`` and the
+    string ``cache_version``. The original function
     stays available as ``__wrapped__``.
     """
     chosen_serializer = SERIALIZERS[serializer] if isinstance(serializer, str) else serializer
@@ -200,6 +210,7 @@ def bucket_cache(
         function_version = version if version is not None else code_version(function)
         signature = inspect.signature(function)
         counts = {"hits": 0, "misses": 0}
+        pending: dict[str, bytes] = {}  # computed results that are not uploaded yet
 
         def cache_path(*args: Any, **kwargs: Any) -> str:
             """Return the object path that holds the result of this call."""
@@ -245,9 +256,34 @@ def bucket_cache(
                     raise
                 return None
 
+        def write_entries(entries: dict[str, bytes]) -> None:
+            """Store several entries. On a bucket they go up in one upload call."""
+            if isinstance(filesystem, HfFileSystem):
+                resolved_paths = [filesystem.resolve_path(path) for path in entries]
+                files_to_add = [
+                    (data, resolved.path)
+                    for data, resolved in zip(entries.values(), resolved_paths, strict=True)
+                ]
+                api = HfApi(endpoint=filesystem.endpoint, token=filesystem.token)
+                api.batch_bucket_files(resolved_paths[0].bucket_id, add=files_to_add)
+            else:
+                for path, data in entries.items():
+                    filesystem.pipe_file(path, data)
+
+        def flush() -> None:
+            """Upload the results that are still held in memory."""
+            if pending:
+                write_entries(pending)
+                logger.debug("flushed %d entries", len(pending))
+                pending.clear()
+
         def is_cached(*args: Any, **kwargs: Any) -> bool:
-            """Return True when a result for this call is stored. Reads the entry."""
-            return read_entry(cache_path(*args, **kwargs)) is not None
+            """Return True when a result for this call is stored or waiting to be uploaded.
+
+            Reads the entry.
+            """
+            path = cache_path(*args, **kwargs)
+            return path in pending or read_entry(path) is not None
 
         def cache_info() -> CacheInfo:
             """Return the hit and miss counts for this process."""
@@ -256,7 +292,9 @@ def bucket_cache(
         @functools.wraps(function)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             path = cache_path(*args, **kwargs)
-            stored = read_entry(path)
+            stored = pending.get(path)
+            if stored is None:
+                stored = read_entry(path)
 
             if stored is not None:
                 counts["hits"] += 1
@@ -267,7 +305,12 @@ def bucket_cache(
             logger.debug("miss %s", path)
             result = function(*args, **kwargs)
             data = chosen_serializer.dumps(result)
-            filesystem.pipe_file(path, data)
+            if flush_every > 1:
+                pending[path] = data
+                if len(pending) >= flush_every:
+                    flush()
+            else:
+                filesystem.pipe_file(path, data)
             # Return what a later hit will return. With JSON, a tuple is stored as
             # a list; without this, the first run and a resumed run would differ.
             return chosen_serializer.loads(data)
@@ -276,6 +319,9 @@ def bucket_cache(
         wrapper.is_cached = is_cached
         wrapper.cache_info = cache_info
         wrapper.cache_version = function_version
+        wrapper.flush = flush
+        if flush_every > 1:
+            atexit.register(flush)
         return wrapper
 
     return decorator

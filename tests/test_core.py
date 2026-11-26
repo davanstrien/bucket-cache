@@ -360,3 +360,35 @@ def test_a_lambda_needs_an_explicit_version(location):
 
     double = bucket_cache(location, name="double", version="1")(lambda x: x * 2)
     assert double(4) == 8
+
+
+def test_flush_every_holds_results_until_the_batch_is_full(location):
+    calls: list = []
+    square = make_square(location, calls, flush_every=3)
+    filesystem, _ = fsspec.core.url_to_fs(location)
+
+    square(1)
+    square(2)
+    assert filesystem.exists(square.cache_path(1)) is False
+    assert square.is_cached(1) is True
+    assert square(1) == {"x": 1, "square": 1}
+    assert calls == [1, 2]
+
+    square(3)
+    assert filesystem.exists(square.cache_path(1)) is True
+    assert filesystem.exists(square.cache_path(3)) is True
+
+
+def test_flush_uploads_what_is_still_held(location):
+    calls: list = []
+    square = make_square(location, calls, flush_every=10)
+    filesystem, _ = fsspec.core.url_to_fs(location)
+
+    square(4)
+    assert filesystem.exists(square.cache_path(4)) is False
+    square.flush()
+    assert filesystem.exists(square.cache_path(4)) is True
+
+    other_session = make_square(location, [])
+    assert other_session(4) == {"x": 4, "square": 16}
+    assert other_session.cache_info() == (1, 0)

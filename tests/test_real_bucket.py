@@ -5,6 +5,8 @@ BUCKET_CACHE_TEST_LOCATION is set, for example:
 """
 
 import os
+import subprocess
+import sys
 import uuid
 
 import pytest
@@ -67,4 +69,30 @@ def test_missing_bucket_raises_before_the_function_runs():
 
     with pytest.raises(FileNotFoundError):
         square(2)
+    assert calls == []
+
+
+def test_flush_every_uploads_a_batch_in_one_call_and_at_exit():
+    location = f"{LOCATION}/{uuid.uuid4().hex}"
+    script = f"""
+from bucket_cache import bucket_cache
+
+@bucket_cache({location!r}, name="square", version="1", flush_every=4)
+def square(x: int) -> dict:
+    return {{"square": x * x}}
+
+for x in range(6):
+    square(x)
+"""
+    # A separate process: 4 results go up when the batch fills, 2 when it exits.
+    subprocess.run([sys.executable, "-c", script], check=True)
+
+    calls: list = []
+
+    @bucket_cache(location, name="square", version="1")
+    def square(x: int) -> dict:
+        calls.append(x)
+        return {"square": x * x}
+
+    assert [square(x)["square"] for x in range(6)] == [0, 1, 4, 9, 16, 25]
     assert calls == []
