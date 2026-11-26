@@ -76,7 +76,7 @@ uv run getting_started.py
 {'sentence': 'Each result is stored once', 'words': 5}
 {'sentence': 'A later run reads it back', 'words': 6}
 CacheInfo(hits=0, misses=4)
-19.0 seconds
+15.4 seconds
 ```
 
 Every call was a miss: the function ran, and each result was uploaded. Run the
@@ -84,7 +84,7 @@ same command again:
 
 ```
 CacheInfo(hits=4, misses=0)
-2.9 seconds
+1.2 seconds
 ```
 
 The second run is a new process with nothing in memory. It found all four
@@ -101,10 +101,10 @@ hf buckets list -R <username>/bucket-cache-demo
 ```
 
 ```
-71  2026-11-26 15:02:11  tutorial/getting_started.count_words/1/ba380199…1069.json
-49  2026-11-26 15:02:16  tutorial/getting_started.count_words/1/0de49303…0d6b.json
-54  2026-11-26 15:02:21  tutorial/getting_started.count_words/1/36f5e229…46e7.json
-53  2026-11-26 15:02:25  tutorial/getting_started.count_words/1/1cd5f8c6…85fc.json
+71  2026-11-26 15:34:28  tutorial/getting_started.count_words/1/12dee051…93b5.json
+49  2026-11-26 15:34:32  tutorial/getting_started.count_words/1/e8576a89…b004.json
+54  2026-11-26 15:34:35  tutorial/getting_started.count_words/1/fdca35a6…7eea.json
+53  2026-11-26 15:34:39  tutorial/getting_started.count_words/1/a836a401…b1ce.json
 ```
 
 One object per call. The path has four parts:
@@ -114,7 +114,7 @@ One object per call. The path has four parts:
 | Location | `tutorial/` | `CACHE_LOCATION` |
 | Function name | `getting_started.count_words` | the script's file name and the function's name |
 | Version | `1` | `version="1"` in the decorator |
-| File name | `ba380199….json` | a hash of the function name, the version and the arguments |
+| File name | `12dee051….json` | a hash of the function name, the version and the arguments |
 
 A later run that calls `count_words` with the same sentence builds the same
 path, and that is how it finds the result. Each file is plain JSON, so you can
@@ -224,7 +224,7 @@ hf jobs uv run --secrets HF_TOKEN -e CACHE_LOCATION=$CACHE_LOCATION getting_star
 
 ```
 CacheInfo(hits=4, misses=0)
-0.7 seconds
+0.5 seconds
 ```
 
 The Job is a different machine, and it still found the results your laptop
