@@ -241,6 +241,7 @@ embed.cache_info()  # CacheInfo(hits=9000, misses=1000), this process only
 embed.is_cached("hello")  # True if a result is stored (downloads the entry)
 embed.cache_path("hello")  # the object path for this call
 embed.__wrapped__("hello")  # call the function without the cache
+embed.flush()  # upload results held by flush_every now
 embed.cache_version  # "code-cd5cdcd58e4f", or the string given as version=
 ```
 
@@ -255,6 +256,39 @@ about 70 ms per hit and 320 ms per miss; see [Measurements](#measurements).
 This suits functions that take seconds or longer. For work that takes
 milliseconds per item, cache a function that processes a batch or a shard, not
 one item.
+
+## Uploading in batches
+
+On a bucket, most of the cost of storing a result is fixed per upload call,
+whatever the call carries. `flush_every` collects new results in memory and
+uploads them together:
+
+```python
+@bucket_cache(location, flush_every=20)
+def label(text: str) -> dict: ...
+```
+
+Results held in memory are uploaded when 20 have collected, when the process
+exits normally (including after an unhandled exception), and when you call
+`label.flush()`. Until then, the same process still gets them back as hits.
+
+100 new results from a `cpu-basic` Job, one run each on 2026-11-26, with a
+function that takes no time:
+
+| `flush_every` | Seconds for 100 misses | Per miss |
+|---|---|---|
+| 1 (default) | 39.3 | about 390 ms |
+| 20 | 8.4 | about 85 ms |
+| 100 | 10.3 | about 100 ms |
+
+With batching, what remains per miss is the request that finds the entry is
+not there yet.
+
+The trade-off is durability. A process that is killed (a Job that hits its
+timeout, an out-of-memory kill) loses the results it was still holding, at most
+`flush_every - 1` of them, and the next run computes those again. Keep the
+default of 1 when each result is expensive, and raise it when results are
+cheap and many.
 
 ## Try it across two Jobs
 
@@ -331,7 +365,7 @@ say nothing about large results or many parallel writers.
 
 Included: the decorator, argument hashing from joblib, JSON / bytes / pickle /
 custom serialisers, a version that follows the function's code or is pinned
-with `version=`, a `key=` function.
+with `version=`, a `key=` function, batched uploads with `flush_every`.
 
 Left out, on purpose, until there is a real use for them:
 
@@ -340,7 +374,8 @@ Left out, on purpose, until there is a real use for them:
 - **Size or age limits.** There is no LRU and no expiry. A bucket has no cheap
   "last read" record, so eviction would add a write to every hit.
 - **An in-process memory layer.** Each call goes to the bucket.
-- **Batching of small entries** into one object.
+- **Batching of small entries into one object.** `flush_every` batches the
+  upload; each result is still its own object.
 - **Async functions.**
 - **A guard against two sessions computing the same key.**
 

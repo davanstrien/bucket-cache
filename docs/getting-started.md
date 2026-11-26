@@ -270,5 +270,7 @@ hf buckets delete <username>/bucket-cache-demo
   [Dataframes](../README.md#dataframes).
 - **Functions made inside other functions**, and scripts that share a file
   name: see [Function names](../README.md#function-names).
+- **Many cheap results**: upload them in batches with `flush_every`. See
+  [Uploading in batches](../README.md#uploading-in-batches).
 - **What happens when two Jobs run at once**: see
   [Two sessions calling at the same time](../README.md#two-sessions-calling-at-the-same-time).
