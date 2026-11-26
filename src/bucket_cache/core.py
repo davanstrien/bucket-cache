@@ -8,12 +8,15 @@ and does not run the function.
 
 from __future__ import annotations
 
+import ast
 import functools
+import hashlib
 import inspect
 import json
 import logging
 import pickle
 import sys
+import textwrap
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -115,10 +118,50 @@ def default_function_name(function: Callable) -> str:
     return f"{module_name}.{function.__qualname__}"
 
 
+def code_version(function: Callable) -> str:
+    """Return a version string that changes when the function's code changes.
+
+    The function's source is parsed and written back out in a normal form, so
+    comments, blank lines and formatting do not change the result. The
+    decorators and the docstring are left out. Only the function's own body is
+    covered: a change to a helper it calls or a global it reads is not seen.
+
+    The normal form comes from ``ast.unparse``. Its output was identical on
+    Python 3.11 to 3.14 for a test function, which is what lets a laptop and a
+    Job agree on the version.
+    """
+    try:
+        source = textwrap.dedent(inspect.getsource(function))
+        function_node = ast.parse(source).body[0]
+    except (OSError, TypeError, SyntaxError) as error:
+        raise ValueError(
+            f"cannot read the source code of {function.__qualname__} ({error}). "
+            "Pass version=... to the decorator."
+        ) from error
+    if not isinstance(function_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        raise ValueError(  # noqa: TRY004 - the same error as an unreadable source
+            f"{function.__qualname__} is not written as a def statement, so its code "
+            "cannot be used as its version. Pass version=... to the decorator."
+        )
+
+    function_node.decorator_list = []
+    first_statement = function_node.body[0]
+    is_docstring = (
+        isinstance(first_statement, ast.Expr)
+        and isinstance(first_statement.value, ast.Constant)
+        and isinstance(first_statement.value.value, str)
+    )
+    if is_docstring and len(function_node.body) > 1:
+        function_node.body = function_node.body[1:]
+
+    normal_form = ast.unparse(function_node)
+    return "code-" + hashlib.sha1(normal_form.encode("utf-8")).hexdigest()[:12]
+
+
 def bucket_cache(
     location: str,
     *,
-    version: str = "0",
+    version: str | None = None,
     serializer: str | Serializer = "json",
     name: str | None = None,
     key: Callable[..., Any] | None = None,
@@ -129,9 +172,11 @@ def bucket_cache(
         location: Where entries are stored, for example
             ``"hf://buckets/username/my-bucket/cache"``. Any fsspec URL is
             accepted; Hugging Face Buckets are the tested target.
-        version: Part of the cache key. Change it when the function's code or
-            anything else that affects its results changes; entries stored
-            under the old version are then ignored.
+        version: Part of the cache key. When it is left out, the version is
+            :func:`code_version` of the function, so editing the function's
+            code starts a new set of entries. Pass a string to pin it: the
+            code is then ignored and only a change to the string starts a new
+            set.
         serializer: ``"json"`` (default), ``"bytes"``, ``"pickle"``, or a
             :class:`Serializer`. Reading a pickle entry runs code from the
             bucket, so use ``"pickle"`` only with a bucket you trust.
@@ -142,7 +187,8 @@ def bucket_cache(
             cannot be pickled, or when only some arguments affect the result.
 
     The decorated function gains ``cache_path(*args, **kwargs)``,
-    ``is_cached(*args, **kwargs)`` and ``cache_info()``. The original function
+    ``is_cached(*args, **kwargs)``, ``cache_info()`` and the string
+    ``cache_version``. The original function
     stays available as ``__wrapped__``.
     """
     chosen_serializer = SERIALIZERS[serializer] if isinstance(serializer, str) else serializer
@@ -151,6 +197,7 @@ def bucket_cache(
 
     def decorator(function: Callable) -> Callable:
         function_name = name if name is not None else default_function_name(function)
+        function_version = version if version is not None else code_version(function)
         signature = inspect.signature(function)
         counts = {"hits": 0, "misses": 0}
 
@@ -165,7 +212,7 @@ def bucket_cache(
             try:
                 _check_picklable(call_identity)
                 digest = joblib.hash(
-                    {"function": function_name, "version": version, "call": call_identity},
+                    {"function": function_name, "version": function_version, "call": call_identity},
                     hash_name="sha1",
                 )
             except (pickle.PicklingError, TypeError, AttributeError) as error:
@@ -174,7 +221,9 @@ def bucket_cache(
                     "Pass key=... to the decorator: a function that takes the same "
                     "arguments and returns a value that identifies the call."
                 ) from error
-            return f"{root}/{function_name}/{version}/{digest}.{chosen_serializer.extension}"
+            return (
+                f"{root}/{function_name}/{function_version}/{digest}.{chosen_serializer.extension}"
+            )
 
         def read_entry(path: str) -> bytes | None:
             """Return the stored bytes at ``path``, or None when nothing is stored.
@@ -226,6 +275,7 @@ def bucket_cache(
         wrapper.cache_path = cache_path
         wrapper.is_cached = is_cached
         wrapper.cache_info = cache_info
+        wrapper.cache_version = function_version
         return wrapper
 
     return decorator

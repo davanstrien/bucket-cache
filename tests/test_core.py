@@ -287,3 +287,76 @@ def test_dict_argument_order_does_not_change_the_entry(location):
     settings({"b": 2, "a": 1})
 
     assert len(calls) == 1
+
+
+def test_without_a_version_the_code_is_the_version(location):
+    calls: list = []
+
+    @bucket_cache(location, name="area")
+    def area(width: int, height: int) -> int:
+        calls.append("first")
+        return width * height
+
+    assert area(2, 3) == 6
+    assert area.cache_version.startswith("code-")
+
+    @bucket_cache(location, name="area")
+    def area(width: int, height: int) -> int:
+        calls.append("second")
+        return width * height * 10
+
+    assert area(2, 3) == 60
+    assert calls == ["first", "second"]
+
+
+def test_comments_formatting_and_docstring_do_not_change_the_code_version(location):
+    calls: list = []
+
+    @bucket_cache(location, name="area")
+    def area(width: int, height: int) -> int:
+        calls.append("first")
+        return width * height
+
+    assert area(2, 3) == 6
+
+    # fmt: off
+    @bucket_cache(location, name="area")
+    def area(width: int,
+             height: int) -> int:
+        """A docstring added later."""
+
+        # a comment added later
+        calls.append('first')
+        return (width * height)
+    # fmt: on
+
+    assert area(2, 3) == 6
+    assert calls == ["first"]
+
+
+def test_an_explicit_version_ignores_the_code(location):
+    calls: list = []
+
+    @bucket_cache(location, name="area", version="pinned")
+    def area(width: int, height: int) -> int:
+        calls.append("first")
+        return width * height
+
+    assert area(2, 3) == 6
+
+    @bucket_cache(location, name="area", version="pinned")
+    def area(width: int, height: int) -> int:
+        calls.append("second")
+        return width * height * 10
+
+    assert area(2, 3) == 6
+    assert area.cache_version == "pinned"
+    assert calls == ["first"]
+
+
+def test_a_lambda_needs_an_explicit_version(location):
+    with pytest.raises(ValueError, match="version="):
+        bucket_cache(location, name="double")(lambda x: x * 2)
+
+    double = bucket_cache(location, name="double", version="1")(lambda x: x * 2)
+    assert double(4) == 8

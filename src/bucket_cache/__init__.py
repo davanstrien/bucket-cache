@@ -5,6 +5,7 @@ from bucket_cache.core import (
     CacheInfo,
     Serializer,
     bucket_cache,
+    code_version,
     default_function_name,
 )
 
@@ -13,5 +14,6 @@ __all__ = [
     "CacheInfo",
     "Serializer",
     "bucket_cache",
+    "code_version",
     "default_function_name",
 ]

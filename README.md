@@ -15,14 +15,12 @@ machine gets the stored result.
 from bucket_cache import bucket_cache
 
 
-@bucket_cache("hf://buckets/username/my-bucket/cache", version="1")
-def ocr_page(
-    image_url: str, model: str
-) -> dict: ...  # slow: a model call, an API request, a long computation
+@bucket_cache("hf://buckets/username/my-bucket/cache")
+def embed(text: str) -> list[float]: ...  # something slow, such as a model call
 
 
-ocr_page("https://example.org/page-1.jpg", model="some-ocr-model")  # runs, stores the result
-ocr_page("https://example.org/page-1.jpg", model="some-ocr-model")  # reads the stored result
+embed("hello")  # runs the function and stores the result in the bucket
+embed("hello")  # reads the stored result; so does a later session or Job
 ```
 
 New here? The [getting started tutorial](docs/getting-started.md) walks through a
@@ -212,10 +210,10 @@ file path and size) when you have one.
 ## Helpers on the decorated function
 
 ```python
-ocr_page.cache_info()  # CacheInfo(hits=9000, misses=1000), this process only
-ocr_page.is_cached(url, model=m)  # True if a result is stored (downloads the entry)
-ocr_page.cache_path(url, model=m)  # the object path for this call
-ocr_page.__wrapped__(url, model=m)  # call the function without the cache
+embed.cache_info()  # CacheInfo(hits=9000, misses=1000), this process only
+embed.is_cached("hello")  # True if a result is stored (downloads the entry)
+embed.cache_path("hello")  # the object path for this call
+embed.__wrapped__("hello")  # call the function without the cache
 ```
 
 ## Cost of a call
