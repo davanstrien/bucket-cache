@@ -25,6 +25,9 @@ ocr_page("https://example.org/page-1.jpg", model="some-ocr-model")  # runs, stor
 ocr_page("https://example.org/page-1.jpg", model="some-ocr-model")  # reads the stored result
 ```
 
+New here? The [getting started tutorial](docs/getting-started.md) walks through a
+first cached function, from a laptop run to a Job, in about ten minutes.
+
 ## Install
 
 ```bash
@@ -249,7 +252,10 @@ store. The unit tests use fsspec's in-memory filesystem.
 
 ## Known limits
 
-- **Stale results after a code change** if `version` is not changed.
+- **Stale results after a code change** if `version` is not changed. The same
+  goes for anything the function reads without receiving it as an argument: a
+  global, an environment variable, a file. See
+  [Know what the cache can see](docs/getting-started.md#7-know-what-the-cache-can-see).
 - **Shared entries** between functions that end up with the same name and
   location (see [Function names](#function-names)).
 - **Duplicate work** when two sessions make the same call at the same time.
