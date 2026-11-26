@@ -276,6 +276,23 @@ hf jobs uv run --secrets HF_TOKEN -e CACHE_LOCATION=$CACHE_LOCATION -e ITEMS=30 
 Set `HF_HUB_DISABLE_PROGRESS_BARS=1` to keep upload progress bars out of the
 logs.
 
+## A GPU example
+
+[`examples/embed_on_gpu.py`](examples/embed_on_gpu.py) embeds rows of a text
+dataset with a 0.6B embedding model, 256 rows per cached call. The model id and
+revision are arguments, so a new model revision gets new entries. Each result
+is a 1 MB `.npy` object. Three Jobs on the same location, run on 2026-11-26:
+
+| Job | Flavor | Rows | Batches: hits / misses | Seconds in the loop | Model loaded |
+|---|---|---|---|---|---|
+| 1 | `t4-small` | 2,048 | 0 / 8 | 94.8 | yes |
+| 2 | `t4-small` | 3,072 | 8 / 4 | 58.6 | yes |
+| 3 | `cpu-basic` | 3,072 | 12 / 0 | 1.9 | no |
+
+Job 2 used the GPU only for the 1,024 new rows. Job 3 needed no GPU: every
+batch was already stored, so the model was never loaded. The loop time in Jobs
+1 and 2 includes downloading and loading the model.
+
 ## Measurements
 
 Single runs of the example on 2026-11-26, on `cpu-basic` Jobs, with 24-byte
