@@ -1,11 +1,19 @@
 """Unit tests. They use fsspec's in-memory filesystem in place of a bucket."""
 
+import dataclasses
+import threading
 import uuid
 
 import fsspec
 import pytest
 
 from bucket_cache import Serializer, bucket_cache, default_function_name
+
+
+@dataclasses.dataclass
+class Article:
+    identifier: str
+    text: str
 
 
 @pytest.fixture
@@ -109,13 +117,29 @@ def test_key_function_replaces_the_arguments(location):
     assert calls == ["a"]
 
 
-def test_non_json_argument_without_key_raises(location):
+def test_argument_that_cannot_be_hashed_raises_and_points_to_key(location):
     @bucket_cache(location, name="identity")
     def identity(value):
         return 1
 
     with pytest.raises(TypeError, match="key="):
-        identity(object())
+        identity(threading.Lock())
+    with pytest.raises(TypeError, match="key="):
+        identity({"nested": {"client": threading.Lock()}})
+
+
+def test_object_arguments_are_hashed_by_their_contents(location):
+    calls: list = []
+
+    @bucket_cache(location, name="length")
+    def length(document: Article) -> int:
+        calls.append(document.identifier)
+        return len(document.text)
+
+    assert length(Article("a", "hello")) == 5
+    assert length(Article("a", "hello")) == 5
+    assert length(Article("a", "hello!")) == 6
+    assert calls == ["a", "a"]
 
 
 def test_bytes_serializer_round_trip(location):
@@ -239,14 +263,16 @@ def test_a_miss_returns_the_same_value_as_a_later_hit(location):
     assert on_miss == on_hit == {"pair": [1, 1], "nested": {"values": [1, 2]}}
 
 
-def test_dict_argument_with_non_string_keys_is_refused(location):
-    @bucket_cache(location, name="lookup")
-    def lookup(table: dict) -> int:
-        return len(table)
+def test_arguments_of_different_types_are_different_entries(location):
+    @bucket_cache(location, name="describe")
+    def describe(value) -> str:
+        return f"{type(value).__name__}:{sorted(value)!r}"
 
-    assert lookup({"1": "a"}) == 1
-    with pytest.raises(TypeError, match="int key"):
-        lookup({1: "a"})
+    assert describe((1, 2)) == "tuple:[1, 2]"
+    assert describe([1, 2]) == "list:[1, 2]"
+    assert describe({1: "a"}) == "dict:[1]"
+    assert describe({"1": "a"}) == "dict:['1']"
+    assert describe.cache_info() == (0, 4)
 
 
 def test_dict_argument_order_does_not_change_the_entry(location):

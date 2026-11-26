@@ -1,7 +1,7 @@
 """A function-result cache that stores each result as one object in a bucket.
 
 The cache key is a hash of the function name, a version string and the call
-arguments. Each result is written once, to a path derived from that key, so a
+arguments, computed with ``joblib.hash``. Each result is written once, to a path derived from that key, so a
 later process, session or Job that makes the same call reads the stored result
 and does not run the function.
 """
@@ -9,7 +9,6 @@ and does not run the function.
 from __future__ import annotations
 
 import functools
-import hashlib
 import inspect
 import json
 import logging
@@ -21,6 +20,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 import fsspec
+import joblib
 from huggingface_hub import HfFileSystem
 from huggingface_hub.errors import EntryNotFoundError
 
@@ -70,34 +70,23 @@ class CacheInfo(NamedTuple):
     misses: int
 
 
-def _key_value(value: Any) -> Any:
-    """Return ``value`` in the form that goes into the cache key.
+class _DiscardingWriter:
+    """A file-like object that throws away what is written to it."""
 
-    Strings, numbers, booleans and None are kept. Lists and tuples both become
-    lists, so ``(1, 2)`` and ``[1, 2]`` are the same call. Dicts must have
-    string keys; their order does not matter. Anything else is refused.
+    def write(self, data: bytes) -> int:
+        return len(data)
+
+
+def _check_picklable(value: Any) -> None:
+    """Raise if ``value`` cannot be pickled.
+
+    ``joblib.hash`` pickles a value to hash it. For a value that cannot be
+    pickled and sits inside a dict (a lock, a generator, an open file),
+    joblib 1.6.0 returns a hash instead of raising, and it is the same hash
+    for every such value, so two different calls would share one entry. The
+    call arguments are always passed as a dict, so they are checked here first.
     """
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return value
-    if isinstance(value, (list, tuple)):
-        return [_key_value(item) for item in value]
-    if isinstance(value, dict):
-        converted = {}
-        for dict_key, dict_value in value.items():
-            if not isinstance(dict_key, str):
-                raise TypeError(
-                    "cannot build a cache key from a dict with a "
-                    f"{type(dict_key).__name__} key ({dict_key!r}): JSON would store it as "
-                    "a string, so it would share an entry with the string key. "
-                    "Pass key=... to the decorator."
-                )
-            converted[dict_key] = _key_value(dict_value)
-        return converted
-    raise TypeError(
-        f"cannot build a cache key from an argument of type {type(value).__name__}. "
-        "Pass key=... to the decorator: a function that takes the same arguments "
-        "and returns something JSON-serialisable that identifies the call."
-    )
+    pickle.Pickler(_DiscardingWriter(), protocol=pickle.HIGHEST_PROTOCOL).dump(value)
 
 
 def default_function_name(function: Callable) -> str:
@@ -149,9 +138,8 @@ def bucket_cache(
         name: The function's folder name in the cache. Defaults to
             :func:`default_function_name`.
         key: A function that takes the same arguments as the decorated function
-            and returns a JSON-serialisable value identifying the call. Use it
-            when an argument is not JSON-serialisable, or when only some
-            arguments affect the result.
+            and returns a value identifying the call. Use it when an argument
+            cannot be pickled, or when only some arguments affect the result.
 
     The decorated function gains ``cache_path(*args, **kwargs)``,
     ``is_cached(*args, **kwargs)`` and ``cache_info()``. The original function
@@ -174,16 +162,18 @@ def bucket_cache(
                 bound = signature.bind(*args, **kwargs)
                 bound.apply_defaults()
                 call_identity = dict(bound.arguments)
-            key_document = json.dumps(
-                {
-                    "function": function_name,
-                    "version": version,
-                    "call": _key_value(call_identity),
-                },
-                sort_keys=True,
-                separators=(",", ":"),
-            )
-            digest = hashlib.sha256(key_document.encode("utf-8")).hexdigest()
+            try:
+                _check_picklable(call_identity)
+                digest = joblib.hash(
+                    {"function": function_name, "version": version, "call": call_identity},
+                    hash_name="sha1",
+                )
+            except (pickle.PicklingError, TypeError, AttributeError) as error:
+                raise TypeError(
+                    f"cannot build a cache key for this call to {function_name}: {error}. "
+                    "Pass key=... to the decorator: a function that takes the same "
+                    "arguments and returns a value that identifies the call."
+                ) from error
             return f"{root}/{function_name}/{version}/{digest}.{chosen_serializer.extension}"
 
         def read_entry(path: str) -> bytes | None:

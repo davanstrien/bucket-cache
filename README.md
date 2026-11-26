@@ -44,12 +44,12 @@ entry is one object.
 
 **On every call** the decorator:
 
-1. Builds a key document from three things: the function name, the `version`
-   string and the call arguments.
-2. Hashes that document with SHA-256 and turns it into an object path:
+1. Takes three things: the function name, the `version` string and the call
+   arguments.
+2. Hashes them together and turns the hash into an object path:
 
    ```
-   <location>/<function name>/<version>/<sha256>.json
+   <location>/<function name>/<version>/<hash>.json
    ```
 
 3. Requests that one object directly. It does not list the folder.
@@ -76,12 +76,28 @@ That covers:
 | `version` | `"0"` | The switch you control. Change it when the function's code, model revision, prompt template or anything else that affects the result changes. |
 | Arguments | All arguments after binding, so `f(3)`, `f(x=3)` and a default of `3` are the same call. | Different inputs are different entries. |
 
-Arguments must be strings, numbers, booleans, `None`, lists, tuples, or dicts
-with string keys, nested to any depth. They are compared as JSON, so a tuple
-and a list with the same items are the same call, and the order of a dict's
-keys (or of `**kwargs`) does not matter. Any other type raises a `TypeError`.
-For those, or to ignore arguments that do not affect the result, pass `key=`.
-The `key` function receives the arguments exactly as the caller wrote them:
+The arguments are hashed with [`joblib.hash`](https://joblib.readthedocs.io/en/latest/generated/joblib.hash.html),
+the same function `joblib.Memory` uses. It accepts any value that can be
+pickled: plain values, nested lists and dicts, dataclasses, NumPy arrays,
+dataframes. A tuple and a list are different calls, and so are `{1: "a"}` and
+`{"1": "a"}`. The order of a dict's keys, or of `**kwargs`, does not matter.
+
+Two things to know about hashing by pickle:
+
+- **Plain values hash the same everywhere.** Strings, numbers, lists and dicts
+  gave identical hashes on Python 3.12 and 3.14, so a laptop and a Job share
+  those entries.
+- **Arrays and dataframes hash the same only in the same environment.** In a
+  check on 2026-11-26, a NumPy array and a pandas dataframe hashed differently
+  on Python 3.12 and 3.14, and pandas and polars dataframes hashed differently
+  across library versions. A different hash is a miss, never a wrong result.
+  To share such entries between a laptop and a Job, pin the versions or pass
+  `key=`.
+
+A value that cannot be pickled (a lock, an open file, a client with a live
+connection) raises a `TypeError`. For those, or to ignore arguments that do not
+affect the result, pass `key=`. The `key` function receives the arguments
+exactly as the caller wrote them:
 
 ```python
 @bucket_cache(location, key=lambda document, verbose=False: document.id)
@@ -153,6 +169,45 @@ text = Serializer(extension="txt", dumps=str.encode, loads=bytes.decode)
 @bucket_cache(location, serializer=text)
 def transcribe(audio_url: str) -> str: ...
 ```
+
+### Dataframes
+
+A dataframe works as a result with a Parquet `Serializer`, and as an argument
+with no extra code. This example was run with polars; the result half was also
+run against a real bucket.
+
+```python
+import io
+
+import polars as pl
+from bucket_cache import Serializer, bucket_cache
+
+
+def to_parquet(frame: pl.DataFrame) -> bytes:
+    buffer = io.BytesIO()
+    frame.write_parquet(buffer)
+    return buffer.getvalue()
+
+
+parquet = Serializer(
+    extension="parquet",
+    dumps=to_parquet,
+    loads=lambda data: pl.read_parquet(io.BytesIO(data)),
+)
+
+
+@bucket_cache(location, serializer=parquet)
+def build_table(rows: int) -> pl.DataFrame: ...  # stored as one .parquet object
+
+
+@bucket_cache(location)
+def summarise(frame: pl.DataFrame) -> dict: ...  # keyed by the frame's contents
+```
+
+The stored object is an ordinary Parquet file, so other tools can read it from
+the bucket. Hashing a dataframe argument reads all of it, which takes time for
+a large frame; pass `key=` with a cheaper identifier (a dataset revision, a
+file path and size) when you have one.
 
 ## Helpers on the decorated function
 
@@ -231,13 +286,13 @@ say nothing about large results or many parallel writers.
 
 ## Scope of this proof of concept
 
-Included: the decorator, JSON / bytes / pickle / custom serialisers, an
-explicit `version`, a `key=` function.
+Included: the decorator, argument hashing from joblib, JSON / bytes / pickle /
+custom serialisers, an explicit `version`, a `key=` function.
 
 Left out, on purpose, until there is a real use for them:
 
-- **Methods.** A method needs `key=` to say how `self` identifies the call, and
-  the helper functions do not bind `self`.
+- **Helpers on methods.** A decorated method works, with `self` hashed by its
+  attributes, but `cache_path` and `is_cached` do not bind `self`.
 - **Size or age limits.** There is no LRU and no expiry. A bucket has no cheap
   "last read" record, so eviction would add a write to every hit.
 - **An in-process memory layer.** Each call goes to the bucket.
@@ -263,6 +318,10 @@ store. The unit tests use fsspec's in-memory filesystem.
   with a read-only token. The error is raised and the next run computes again.
 - **An unreadable entry** (edited by hand, or written by a different
   serialiser under the same version) raises on every call until it is deleted.
+- **Arguments whose pickle changes between runs**, such as an object that
+  holds a timestamp or a random id, never hit. Arguments that pickle the same
+  although they differ in a way that matters, such as two `object()` instances,
+  share an entry. Use `key=` for both.
 - **Threads** have had no testing.
 
 ## Related work
@@ -270,7 +329,11 @@ store. The unit tests use fsspec's in-memory filesystem.
 - [`cachier`](https://github.com/python-cachier/cachier): persistent function
   caching with pickle, MongoDB, SQL, Redis and S3 backends.
 - [`joblib.Memory`](https://joblib.readthedocs.io/en/latest/memory.html):
-  on-disk memoisation with pluggable store backends.
+  on-disk memoisation with pluggable store backends. bucket-cache uses joblib's
+  argument hashing. A spike of `joblib.Memory` itself with a bucket store
+  backend was a poor fit: it writes two or three objects per call, and it names
+  a script's folder after the script's absolute path, so two machines do not
+  share entries.
 - [`perscache`](https://github.com/leshchenko1979/perscache): persistent
   memoisation with pluggable serialisers and a Google Cloud Storage backend.
 - [`diskcache`](https://github.com/grantjenks/python-diskcache): a SQLite-backed

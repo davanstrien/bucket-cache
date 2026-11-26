@@ -243,11 +243,13 @@ hf buckets delete <username>/bucket-cache-demo
 
 ## Where to go next
 
-- **Arguments that are not plain values** (objects, dataframes, clients): pass
-  `key=` to say what identifies a call. See
+- **Arguments that are objects, arrays or dataframes** are hashed by their
+  contents. Pass `key=` when an argument cannot be pickled, or to say which
+  arguments identify a call. See
   [What goes into the key](../README.md#what-goes-into-the-key).
-- **Results that are not JSON** (bytes, arrays, arbitrary objects): see
-  [Return values](../README.md#return-values).
+- **Results that are not JSON** (bytes, dataframes, arbitrary objects): see
+  [Return values](../README.md#return-values) and
+  [Dataframes](../README.md#dataframes).
 - **Functions made inside other functions**, and scripts that share a file
   name: see [Function names](../README.md#function-names).
 - **What happens when two Jobs run at once**: see
