@@ -292,6 +292,33 @@ timeout, an out-of-memory kill) loses the results it was still holding, at most
 default of 1 when each result is expensive, and raise it when results are
 cheap and many.
 
+## Calling from threads
+
+Each call waits on one request to the bucket, so calls overlap well in a thread
+pool. This is the way to make a large cached rerun fast:
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+
+with ThreadPoolExecutor(max_workers=16) as pool:
+    results = list(pool.map(label, texts))
+label.flush()
+```
+
+500 small results from a `cpu-basic` Job, one run each on 2026-11-26, with a
+function that takes no time:
+
+| Run | Threads | Seconds | Per call |
+|---|---|---|---|
+| 500 misses, `flush_every=50` | 16 | 8.2 | about 16 ms |
+| 500 hits | 1 | 54.2 | about 108 ms |
+| 500 hits | 16 | 2.5 | about 5 ms |
+| 500 hits | 64 | 2.6 | about 5 ms |
+
+The cache's own bookkeeping is guarded by a lock. The function you decorate
+runs in several threads at once, so it must be safe for that; a model on one
+GPU usually wants batching inside the function, not parallel calls.
+
 ## Try it across two Jobs
 
 [`examples/resume_across_jobs.py`](examples/resume_across_jobs.py) sleeps one
@@ -406,7 +433,6 @@ store. The unit tests use fsspec's in-memory filesystem.
   holds a timestamp or a random id, never hit. Arguments that pickle the same
   although they differ in a way that matters, such as two `object()` instances,
   share an entry. Use `key=` for both.
-- **Threads** have had no testing.
 
 ## Related work
 
