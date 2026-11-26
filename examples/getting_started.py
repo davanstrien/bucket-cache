@@ -17,7 +17,7 @@ SENTENCES = [
 ]
 
 
-@bucket_cache(os.environ["CACHE_LOCATION"], version="1")
+@bucket_cache(os.environ["CACHE_LOCATION"])
 def count_words(sentence: str) -> dict:
     time.sleep(2)  # stand-in for a model call or another slow step
     return {"sentence": sentence, "words": len(sentence.split())}
