@@ -5,7 +5,7 @@ import uuid
 import fsspec
 import pytest
 
-from bucket_cache import Serializer, bucket_cache
+from bucket_cache import Serializer, bucket_cache, default_function_name
 
 
 @pytest.fixture
@@ -82,7 +82,7 @@ def test_changing_the_version_ignores_old_entries(location):
 def test_none_results_are_cached(location):
     calls: list = []
 
-    @bucket_cache(location)
+    @bucket_cache(location, name="returns_none")
     def returns_none(x: int) -> None:
         calls.append(x)
 
@@ -99,7 +99,7 @@ def test_key_function_replaces_the_arguments(location):
             self.identifier = identifier
             self.text = text
 
-    @bucket_cache(location, key=lambda document: document.identifier)
+    @bucket_cache(location, key=lambda document: document.identifier, name="length")
     def length(document: Document) -> int:
         calls.append(document.identifier)
         return len(document.text)
@@ -110,7 +110,7 @@ def test_key_function_replaces_the_arguments(location):
 
 
 def test_non_json_argument_without_key_raises(location):
-    @bucket_cache(location)
+    @bucket_cache(location, name="identity")
     def identity(value):
         return 1
 
@@ -119,7 +119,7 @@ def test_non_json_argument_without_key_raises(location):
 
 
 def test_bytes_serializer_round_trip(location):
-    @bucket_cache(location, serializer="bytes")
+    @bucket_cache(location, serializer="bytes", name="payload")
     def payload(n: int) -> bytes:
         return b"x" * n
 
@@ -129,7 +129,7 @@ def test_bytes_serializer_round_trip(location):
 
 
 def test_bytes_serializer_rejects_other_types(location):
-    @bucket_cache(location, serializer="bytes")
+    @bucket_cache(location, serializer="bytes", name="not_bytes")
     def not_bytes() -> str:
         return "text"
 
@@ -138,7 +138,7 @@ def test_bytes_serializer_rejects_other_types(location):
 
 
 def test_pickle_serializer_round_trip(location):
-    @bucket_cache(location, serializer="pickle")
+    @bucket_cache(location, serializer="pickle", name="as_set")
     def as_set(n: int) -> set:
         return set(range(n))
 
@@ -153,7 +153,7 @@ def test_custom_serializer(location):
         loads=lambda data: data.decode("utf-8"),
     )
 
-    @bucket_cache(location, serializer=upper_text)
+    @bucket_cache(location, serializer=upper_text, name="shout")
     def shout(word: str) -> str:
         return word.upper()
 
@@ -177,7 +177,7 @@ def test_cache_path_and_is_cached(location):
 
 
 def test_a_failed_call_stores_nothing(location):
-    @bucket_cache(location)
+    @bucket_cache(location, name="fails")
     def fails(x: int) -> int:
         raise RuntimeError("boom")
 
@@ -194,3 +194,70 @@ def test_wrapped_function_is_available(location):
     square.__wrapped__(9)
 
     assert calls == [9, 9]
+
+
+def module_level_function(x: int) -> int:
+    return x
+
+
+def test_default_name_is_module_and_qualname():
+    assert default_function_name(module_level_function) == "test_core.module_level_function"
+
+
+def test_nested_function_without_a_name_is_refused(location):
+    def make_embedder(model: str):
+        @bucket_cache(location)
+        def embed(text: str) -> str:
+            return f"{model}:{text}"
+
+        return embed
+
+    with pytest.raises(ValueError, match="name="):
+        make_embedder("model-a")
+
+
+def test_functions_from_one_factory_with_names_do_not_share_entries(location):
+    def make_embedder(model: str):
+        @bucket_cache(location, name=f"embed-{model}")
+        def embed(text: str) -> str:
+            return f"{model}:{text}"
+
+        return embed
+
+    assert make_embedder("model-a")("hi") == "model-a:hi"
+    assert make_embedder("model-b")("hi") == "model-b:hi"
+
+
+def test_a_miss_returns_the_same_value_as_a_later_hit(location):
+    @bucket_cache(location, name="pairs")
+    def pairs(n: int) -> dict:
+        return {"pair": (n, n), "nested": {"values": (1, 2)}}
+
+    on_miss = pairs(1)
+    on_hit = pairs(1)
+
+    assert on_miss == on_hit == {"pair": [1, 1], "nested": {"values": [1, 2]}}
+
+
+def test_dict_argument_with_non_string_keys_is_refused(location):
+    @bucket_cache(location, name="lookup")
+    def lookup(table: dict) -> int:
+        return len(table)
+
+    assert lookup({"1": "a"}) == 1
+    with pytest.raises(TypeError, match="int key"):
+        lookup({1: "a"})
+
+
+def test_dict_argument_order_does_not_change_the_entry(location):
+    calls: list = []
+
+    @bucket_cache(location, name="settings")
+    def settings(options: dict) -> int:
+        calls.append(options)
+        return len(options)
+
+    settings({"a": 1, "b": 2})
+    settings({"b": 2, "a": 1})
+
+    assert len(calls) == 1

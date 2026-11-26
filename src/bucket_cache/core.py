@@ -21,6 +21,8 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 import fsspec
+from huggingface_hub import HfFileSystem
+from huggingface_hub.errors import EntryNotFoundError
 
 logger = logging.getLogger("bucket_cache")
 
@@ -68,7 +70,29 @@ class CacheInfo(NamedTuple):
     misses: int
 
 
-def _refuse_non_json(value: Any) -> Any:
+def _key_value(value: Any) -> Any:
+    """Return ``value`` in the form that goes into the cache key.
+
+    Strings, numbers, booleans and None are kept. Lists and tuples both become
+    lists, so ``(1, 2)`` and ``[1, 2]`` are the same call. Dicts must have
+    string keys; their order does not matter. Anything else is refused.
+    """
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, (list, tuple)):
+        return [_key_value(item) for item in value]
+    if isinstance(value, dict):
+        converted = {}
+        for dict_key, dict_value in value.items():
+            if not isinstance(dict_key, str):
+                raise TypeError(
+                    "cannot build a cache key from a dict with a "
+                    f"{type(dict_key).__name__} key ({dict_key!r}): JSON would store it as "
+                    "a string, so it would share an entry with the string key. "
+                    "Pass key=... to the decorator."
+                )
+            converted[dict_key] = _key_value(dict_value)
+        return converted
     raise TypeError(
         f"cannot build a cache key from an argument of type {type(value).__name__}. "
         "Pass key=... to the decorator: a function that takes the same arguments "
@@ -82,8 +106,18 @@ def default_function_name(function: Callable) -> str:
     The name is ``module.qualname``. For a function defined in a script that is
     run directly, the module is ``__main__``, so the script's file name is used
     in its place. A laptop run and a Job run of the same script then share
-    entries, and two different scripts do not.
+    entries.
+
+    A function defined inside another function is refused. Every function made
+    by one factory has the same qualified name, so two of them with different
+    captured settings would share entries.
     """
+    if "<locals>" in function.__qualname__:
+        raise ValueError(
+            f"{function.__qualname__} is defined inside another function, so its "
+            "default cache name would be shared by every function made the same way. "
+            "Pass name=... to the decorator."
+        )
     module_name = function.__module__
     if module_name == "__main__":
         main_file = getattr(sys.modules["__main__"], "__file__", None)
@@ -141,17 +175,40 @@ def bucket_cache(
                 bound.apply_defaults()
                 call_identity = dict(bound.arguments)
             key_document = json.dumps(
-                {"function": function_name, "version": version, "call": call_identity},
+                {
+                    "function": function_name,
+                    "version": version,
+                    "call": _key_value(call_identity),
+                },
                 sort_keys=True,
                 separators=(",", ":"),
-                default=_refuse_non_json,
             )
             digest = hashlib.sha256(key_document.encode("utf-8")).hexdigest()
             return f"{root}/{function_name}/{version}/{digest}.{chosen_serializer.extension}"
 
+        def read_entry(path: str) -> bytes | None:
+            """Return the stored bytes at ``path``, or None when nothing is stored.
+
+            The read is a direct request for that one object (``block_size=0``).
+            The default buffered read in ``HfFileSystem`` first looks the file
+            up in a cached listing of its folder, which does not show entries
+            that another process wrote after the listing was made.
+            """
+            try:
+                with filesystem.open(path, "rb", block_size=0) as stored_file:
+                    return stored_file.read()
+            except EntryNotFoundError:
+                return None
+            except FileNotFoundError:
+                # HfFileSystem raises EntryNotFoundError for a missing object, so a
+                # FileNotFoundError from it means the bucket itself was not found.
+                if isinstance(filesystem, HfFileSystem):
+                    raise
+                return None
+
         def is_cached(*args: Any, **kwargs: Any) -> bool:
-            """Return True when a result for this call is stored."""
-            return filesystem.exists(cache_path(*args, **kwargs))
+            """Return True when a result for this call is stored. Reads the entry."""
+            return read_entry(cache_path(*args, **kwargs)) is not None
 
         def cache_info() -> CacheInfo:
             """Return the hit and miss counts for this process."""
@@ -160,10 +217,7 @@ def bucket_cache(
         @functools.wraps(function)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             path = cache_path(*args, **kwargs)
-            try:
-                stored = filesystem.cat_file(path)
-            except FileNotFoundError:
-                stored = None
+            stored = read_entry(path)
 
             if stored is not None:
                 counts["hits"] += 1
@@ -173,8 +227,11 @@ def bucket_cache(
             counts["misses"] += 1
             logger.debug("miss %s", path)
             result = function(*args, **kwargs)
-            filesystem.pipe_file(path, chosen_serializer.dumps(result))
-            return result
+            data = chosen_serializer.dumps(result)
+            filesystem.pipe_file(path, data)
+            # Return what a later hit will return. With JSON, a tuple is stored as
+            # a list; without this, the first run and a resumed run would differ.
+            return chosen_serializer.loads(data)
 
         wrapper.cache_path = cache_path
         wrapper.is_cached = is_cached
