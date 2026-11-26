@@ -311,13 +311,25 @@ function that takes no time:
 | Run | Threads | Seconds | Per call |
 |---|---|---|---|
 | 500 misses, `flush_every=50` | 16 | 8.2 | about 16 ms |
+| 200 misses, no batching | 16 | 9.5 | about 48 ms |
 | 500 hits | 1 | 54.2 | about 108 ms |
 | 500 hits | 16 | 2.5 | about 5 ms |
 | 500 hits | 64 | 2.6 | about 5 ms |
 
-The cache's own bookkeeping is guarded by a lock. The function you decorate
-runs in several threads at once, so it must be safe for that; a model on one
-GPU usually wants batching inside the function, not parallel calls.
+What is and is not covered:
+
+- **The cache's own state** (held results, counters) is guarded by a lock and
+  has a unit test with 16 threads.
+- **Reads and uploads** go through `huggingface_hub` from several threads at
+  once. That ran without errors in the runs above, with every result present
+  afterwards. `huggingface_hub` shares one HTTP client between threads by
+  design, but it does not document a thread-safety guarantee for
+  `HfFileSystem`, so this rests on those tests.
+- **While a batch uploads**, other threads wait briefly before they can record
+  a result. This costs time, not correctness.
+- **The function you decorate** runs in several threads at once, so it must be
+  safe for that. A model on one GPU usually wants batching inside the function,
+  not parallel calls.
 
 ## Try it across two Jobs
 
