@@ -1,0 +1,26 @@
+[project]
+name = "bucket-cache"
+version = "0.1.0"
+description = "Proof of concept: a function-result cache decorator stored in a Hugging Face Bucket"
+readme = "README.md"
+authors = [
+    { name = "Daniel van Strien" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "fsspec>=2026.9.0",
+    "huggingface-hub>=2.4",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.ruff]
+line-length = 100
