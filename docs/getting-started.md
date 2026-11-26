@@ -47,7 +47,7 @@ SENTENCES = [
 ]
 
 
-@bucket_cache(os.environ["CACHE_LOCATION"], version="1")
+@bucket_cache(os.environ["CACHE_LOCATION"])
 def count_words(sentence: str) -> dict:
     time.sleep(2)  # stand-in for a model call or another slow step
     return {"sentence": sentence, "words": len(sentence.split())}
@@ -76,7 +76,7 @@ uv run getting_started.py
 {'sentence': 'Each result is stored once', 'words': 5}
 {'sentence': 'A later run reads it back', 'words': 6}
 CacheInfo(hits=0, misses=4)
-15.4 seconds
+15.6 seconds
 ```
 
 Every call was a miss: the function ran, and each result was uploaded. Run the
@@ -84,7 +84,7 @@ same command again:
 
 ```
 CacheInfo(hits=4, misses=0)
-1.2 seconds
+1.4 seconds
 ```
 
 The second run is a new process with nothing in memory. It found all four
@@ -101,10 +101,10 @@ hf buckets list -R <username>/bucket-cache-demo
 ```
 
 ```
-71  2026-11-26 15:34:28  tutorial/getting_started.count_words/1/12dee051…93b5.json
-49  2026-11-26 15:34:32  tutorial/getting_started.count_words/1/e8576a89…b004.json
-54  2026-11-26 15:34:35  tutorial/getting_started.count_words/1/fdca35a6…7eea.json
-53  2026-11-26 15:34:39  tutorial/getting_started.count_words/1/a836a401…b1ce.json
+71  2026-11-26 15:39:49  tutorial/getting_started.count_words/code-cd5cdcd58e4f/d88ba7ce…4770.json
+49  2026-11-26 15:39:54  tutorial/getting_started.count_words/code-cd5cdcd58e4f/69fac94a…17eb.json
+54  2026-11-26 15:39:57  tutorial/getting_started.count_words/code-cd5cdcd58e4f/a3dc7c82…9af5.json
+53  2026-11-26 15:40:01  tutorial/getting_started.count_words/code-cd5cdcd58e4f/0b62718d…fd32.json
 ```
 
 One object per call. The path has four parts:
@@ -113,15 +113,15 @@ One object per call. The path has four parts:
 |---|---|---|
 | Location | `tutorial/` | `CACHE_LOCATION` |
 | Function name | `getting_started.count_words` | the script's file name and the function's name |
-| Version | `1` | `version="1"` in the decorator |
-| File name | `12dee051….json` | a hash of the function name, the version and the arguments |
+| Version | `code-cd5cdcd58e4f` | a fingerprint of the function's code |
+| File name | `d88ba7ce….json` | a hash of the function name, the version and the arguments |
 
 A later run that calls `count_words` with the same sentence builds the same
 path, and that is how it finds the result. Each file is plain JSON, so you can
 read one:
 
 ```bash
-hf buckets cp hf://buckets/<username>/bucket-cache-demo/tutorial/getting_started.count_words/1/<file>.json -
+hf buckets cp hf://buckets/<username>/bucket-cache-demo/tutorial/getting_started.count_words/<version>/<file>.json -
 ```
 
 ## 5. Add an input
@@ -135,37 +135,54 @@ The run picks up at the first item that has no stored result.
 
 ## 6. Change the function
 
-Suppose you change what `count_words` returns. The stored results were made by
-the old code, and the cache cannot see that the code changed. `version` is how
-you tell it. Change the decorator to:
+Change what `count_words` returns, so that it also counts characters:
 
 ```python
-@bucket_cache(os.environ["CACHE_LOCATION"], version="2")
+    return {"sentence": sentence, "words": len(sentence.split()), "characters": len(sentence)}
 ```
 
 Run the script again:
 
 ```
+{'sentence': 'A later run reads it back', 'words': 6, 'characters': 25}
 CacheInfo(hits=0, misses=4)
-15.1 seconds
+18.6 seconds
 ```
 
-Everything was computed again, and the bucket now has a second folder:
+Everything was computed again. The stored results came from the old code, and
+the cache noticed that the code changed: the version in the path is a
+fingerprint of the function's code. The bucket now has two folders:
 
 ```
-tutorial/getting_started.count_words/1/
-tutorial/getting_started.count_words/2/
+tutorial/getting_started.count_words/code-cd5cdcd58e4f/   # old code
+tutorial/getting_started.count_words/code-b483d187ed1f/   # edited code
 ```
 
-Results for version `1` are still there and are no longer read. Delete them
+Now add a comment inside the function, or reformat it, and run once more:
+
+```
+CacheInfo(hits=4, misses=0)
+2.9 seconds
+```
+
+Comments, formatting and the docstring are not part of the fingerprint, so
+they do not cost you a recompute.
+
+The old results are still in the bucket and are no longer read. Delete them
 when you are sure you do not need them:
 
 ```bash
-hf buckets rm --recursive <username>/bucket-cache-demo/tutorial/getting_started.count_words/1
+hf buckets rm --recursive <username>/bucket-cache-demo/tutorial/getting_started.count_words/code-cd5cdcd58e4f
 ```
 
-Set the script back to `version="1"` before step 8, so the Job finds the
-results stored under that version.
+**Pinning the version.** When a recompute is expensive, you may want to decide
+yourself when an edit matters. Pass `version=` and the code is ignored:
+
+```python
+@bucket_cache(os.environ["CACHE_LOCATION"], version="1")
+```
+
+Results are then reused until you change the string.
 
 ## 7. Know what the cache can see
 
@@ -201,13 +218,14 @@ def score(text: str) -> dict:
 score("hello")  # after the edit, still returns the result computed with THRESHOLD = 1
 ```
 
-The same applies to anything else the function reads without receiving it: the
-function's own code, a model loaded at the top of the script, an environment
-variable, a file on disk, the current date.
+The same applies to anything else the function reads without receiving it: a
+helper function it calls, a model loaded at the top of the script, an
+environment variable, a file on disk, the current date. The code fingerprint
+from step 6 covers the function's own body and nothing outside it.
 
 There are two fixes. Pass the value as an argument, which is the better one
-when you want results for several values kept side by side. Or put it in the
-version, so that changing it starts a fresh set of entries:
+when you want results for several values kept side by side. Or put it in a
+pinned version, so that changing it starts a fresh set of entries:
 
 ```python
 @bucket_cache(location, version=f"threshold={THRESHOLD}")
@@ -224,7 +242,7 @@ hf jobs uv run --secrets HF_TOKEN -e CACHE_LOCATION=$CACHE_LOCATION getting_star
 
 ```
 CacheInfo(hits=4, misses=0)
-0.5 seconds
+0.2 seconds
 ```
 
 The Job is a different machine, and it still found the results your laptop

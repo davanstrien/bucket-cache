@@ -42,8 +42,8 @@ entry is one object.
 
 **On every call** the decorator:
 
-1. Takes three things: the function name, the `version` string and the call
-   arguments.
+1. Takes three things: the function name, a version (by default a fingerprint
+   of the function's code) and the call arguments.
 2. Hashes them together and turns the hash into an object path:
 
    ```
@@ -71,7 +71,7 @@ That covers:
 | Part | Default | Why it matters |
 |---|---|---|
 | Function name | `module.qualname`. For a script run directly, the script's file name replaces `__main__`. | A script named `embed.py` gets the same name on a laptop and in a Job. See [Function names](#function-names) for when to set `name=`. |
-| `version` | `"0"` | The switch you control. Change it when the function's code, model revision, prompt template or anything else that affects the result changes. |
+| Version | A fingerprint of the function's code, such as `code-cd5cdcd58e4f`. | Editing the function starts a new set of entries, so results from old code are not returned. Pass `version=` to pin it. |
 | Arguments | All arguments after binding, so `f(3)`, `f(x=3)` and a default of `3` are the same call. | Different inputs are different entries. |
 
 The arguments are hashed with [`joblib.hash`](https://joblib.readthedocs.io/en/latest/generated/joblib.hash.html),
@@ -102,21 +102,48 @@ exactly as the caller wrote them:
 def summarise(document, verbose=False): ...
 ```
 
+### The version follows the function's code
+
+With no `version=`, the version is a fingerprint of the function's own code.
+Edit the function and every call computes again, under a new folder:
+
+```
+<location>/embed.embed/code-cd5cdcd58e4f/   # results from the old code
+<location>/embed.embed/code-b483d187ed1f/   # results from the edited code
+```
+
+The fingerprint is taken from the parsed code, so these do **not** change it:
+comments, blank lines, formatting, the docstring and the decorator line. A
+laptop and a Job get the same fingerprint for the same function; this was
+checked on Python 3.11 to 3.14.
+
+The fingerprint covers the function's own body only. It does not see:
+
+- a helper function that the function calls,
+- a global, an environment variable or a file that the function reads,
+- the model behind a name such as `"some-model"`.
+
+For those, pass the value as an argument, or pin a version that names it:
+
+```python
+@bucket_cache(location, version=f"{MODEL_REVISION}-prompt-v3")
+def label(text: str) -> dict: ...
+```
+
+**Pinning.** With `version=` set, the code is ignored and only a change to the
+string starts a new set of entries. Use it when a recompute is expensive and
+you want to decide yourself when an edit matters. Also change it when you
+change the serialiser, which is not part of the key.
+
 ### When an entry stops being used
 
 The library never deletes an entry, and it only writes on a miss. A stored
-result is used for as long as the same key is asked for. To stop using old results, change
-`version`: the path changes, so old entries are ignored. They stay in the
-bucket until you delete the old version's folder:
+result is used for as long as the same key is asked for. Entries under an old
+version stay in the bucket until you delete that folder:
 
 ```bash
-hf buckets rm --recursive username/my-bucket/cache/embed.embed_batch/1
+hf buckets rm --recursive username/my-bucket/cache/embed.embed/code-cd5cdcd58e4f
 ```
-
-**The function's source code is not part of the key.** If you edit the function
-and keep the same `version`, earlier results are still returned. This is the
-main way to get stale results from this pattern. The serialiser is not part of
-the key either: change `version` when you change how results are stored.
 
 ### Function names
 
@@ -214,6 +241,7 @@ embed.cache_info()  # CacheInfo(hits=9000, misses=1000), this process only
 embed.is_cached("hello")  # True if a result is stored (downloads the entry)
 embed.cache_path("hello")  # the object path for this call
 embed.__wrapped__("hello")  # call the function without the cache
+embed.cache_version  # "code-cd5cdcd58e4f", or the string given as version=
 ```
 
 ## Cost of a call
@@ -285,7 +313,8 @@ say nothing about large results or many parallel writers.
 ## Scope of this proof of concept
 
 Included: the decorator, argument hashing from joblib, JSON / bytes / pickle /
-custom serialisers, an explicit `version`, a `key=` function.
+custom serialisers, a version that follows the function's code or is pinned
+with `version=`, a `key=` function.
 
 Left out, on purpose, until there is a real use for them:
 
@@ -297,7 +326,6 @@ Left out, on purpose, until there is a real use for them:
 - **Batching of small entries** into one object.
 - **Async functions.**
 - **A guard against two sessions computing the same key.**
-- **Function source in the key.**
 
 `location` goes through [fsspec](https://filesystem-spec.readthedocs.io/), so
 other URLs resolve, but only `hf://buckets/...` has been tested against a real
@@ -305,10 +333,12 @@ store. The unit tests use fsspec's in-memory filesystem.
 
 ## Known limits
 
-- **Stale results after a code change** if `version` is not changed. The same
-  goes for anything the function reads without receiving it as an argument: a
-  global, an environment variable, a file. See
-  [Know what the cache can see](docs/getting-started.md#7-know-what-the-cache-can-see).
+- **Stale results** when something the function depends on changes and the
+  function's own code does not: a helper it calls, a global, an environment
+  variable, a file, a model revision. See
+  [The version follows the function's code](#the-version-follows-the-functions-code).
+- **A full recompute after any real edit** to the function, unless `version=`
+  is pinned.
 - **Shared entries** between functions that end up with the same name and
   location (see [Function names](#function-names)).
 - **Duplicate work** when two sessions make the same call at the same time.
