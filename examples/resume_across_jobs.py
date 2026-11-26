@@ -16,6 +16,7 @@ reads the stored results, and computes only items it has not seen.
 
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from bucket_cache import bucket_cache
 
@@ -23,6 +24,7 @@ CACHE_LOCATION = os.environ["CACHE_LOCATION"]
 ITEMS = int(os.environ.get("ITEMS", "20"))
 SECONDS_PER_ITEM = float(os.environ.get("SECONDS_PER_ITEM", "1"))
 FLUSH_EVERY = int(os.environ.get("FLUSH_EVERY", "1"))
+THREADS = int(os.environ.get("THREADS", "1"))
 
 
 @bucket_cache(CACHE_LOCATION, flush_every=FLUSH_EVERY)
@@ -33,10 +35,13 @@ def expensive(item: int) -> dict:
 
 
 started = time.time()
-results = [expensive(item) for item in range(ITEMS)]
+with ThreadPoolExecutor(max_workers=THREADS) as pool:
+    results = list(pool.map(expensive, range(ITEMS)))
 expensive.flush()
 elapsed = time.time() - started
 
 assert [result["square"] for result in results] == [item * item for item in range(ITEMS)]
 info = expensive.cache_info()
-print(f"items={ITEMS} hits={info.hits} misses={info.misses} seconds={elapsed:.1f}")
+print(
+    f"items={ITEMS} threads={THREADS} hits={info.hits} misses={info.misses} seconds={elapsed:.1f}"
+)

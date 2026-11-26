@@ -18,6 +18,7 @@ import logging
 import pickle
 import sys
 import textwrap
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -215,6 +216,8 @@ def bucket_cache(
         signature = inspect.signature(function)
         counts = {"hits": 0, "misses": 0}
         pending: dict[str, bytes] = {}  # computed results that are not uploaded yet
+        # Guards ``pending`` and ``counts`` when the function is called from several threads.
+        lock = threading.Lock()
 
         def cache_path(*args: Any, **kwargs: Any) -> str:
             """Return the object path that holds the result of this call."""
@@ -276,10 +279,11 @@ def bucket_cache(
 
         def flush() -> None:
             """Upload the results that are still held in memory."""
-            if pending:
-                write_entries(pending)
-                logger.debug("flushed %d entries", len(pending))
-                pending.clear()
+            with lock:
+                if pending:
+                    write_entries(pending)
+                    logger.debug("flushed %d entries", len(pending))
+                    pending.clear()
 
         def is_cached(*args: Any, **kwargs: Any) -> bool:
             """Return True when a result for this call is stored or waiting to be uploaded.
@@ -287,32 +291,40 @@ def bucket_cache(
             Reads the entry.
             """
             path = cache_path(*args, **kwargs)
-            return path in pending or read_entry(path) is not None
+            with lock:
+                is_pending = path in pending
+            return is_pending or read_entry(path) is not None
 
         def cache_info() -> CacheInfo:
             """Return the hit and miss counts for this process."""
-            return CacheInfo(hits=counts["hits"], misses=counts["misses"])
+            with lock:
+                return CacheInfo(hits=counts["hits"], misses=counts["misses"])
 
         @functools.wraps(function)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             path = cache_path(*args, **kwargs)
-            stored = pending.get(path)
+            with lock:
+                stored = pending.get(path)
             if stored is None:
                 stored = read_entry(path)
 
             if stored is not None:
-                counts["hits"] += 1
+                with lock:
+                    counts["hits"] += 1
                 logger.debug("hit %s", path)
                 return chosen_serializer.loads(stored)
 
-            counts["misses"] += 1
+            with lock:
+                counts["misses"] += 1
             logger.debug("miss %s", path)
             result = function(*args, **kwargs)
             data = chosen_serializer.dumps(result)
             if flush_every > 1:
-                pending[path] = data
-                held_bytes = sum(len(held) for held in pending.values())
-                if len(pending) >= flush_every or held_bytes >= flush_bytes:
+                with lock:
+                    pending[path] = data
+                    held_bytes = sum(len(held) for held in pending.values())
+                    batch_is_full = len(pending) >= flush_every or held_bytes >= flush_bytes
+                if batch_is_full:
                     flush()
             else:
                 filesystem.pipe_file(path, data)

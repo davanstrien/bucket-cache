@@ -3,6 +3,7 @@
 import dataclasses
 import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 import fsspec
 import pytest
@@ -406,3 +407,24 @@ def test_flush_bytes_uploads_before_the_count_is_reached(location):
     payload(3)  # 1,200 bytes held, above the limit of 1,000
     assert filesystem.exists(payload.cache_path(1)) is True
     assert filesystem.exists(payload.cache_path(3)) is True
+
+
+def test_calls_from_many_threads_with_batched_uploads(location):
+    @bucket_cache(location, name="triple", flush_every=7)
+    def triple(x: int) -> dict:
+        return {"triple": x * 3}
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        first = list(pool.map(triple, range(200)))
+    triple.flush()
+    assert [value["triple"] for value in first] == [x * 3 for x in range(200)]
+    assert triple.cache_info() == (0, 200)
+
+    @bucket_cache(location, name="triple", version=triple.cache_version)
+    def later_session(x: int) -> dict:
+        raise AssertionError("every call should be a hit")
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        second = list(pool.map(later_session, range(200)))
+    assert second == first
+    assert later_session.cache_info() == (200, 0)
