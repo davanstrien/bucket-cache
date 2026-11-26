@@ -368,6 +368,40 @@ Job 2 used the GPU only for the 1,024 new rows. Job 3 needed no GPU: every
 batch was already stored, so the model was never loaded. The loop time in Jobs
 1 and 2 includes downloading and loading the model.
 
+## Workloads checked
+
+Single runs on 2026-11-26. The scripts are in [`benchmarks/`](benchmarks).
+
+**Large dataframes** ([`dataframe_workload.py`](benchmarks/dataframe_workload.py),
+polars, one `cpu-upgrade` Job). As a result, the frame is stored as one Parquet
+object. As an argument, the frame is hashed on every call.
+
+| Rows | In memory | Parquet object | Result: miss | Result: hit | Hashing as an argument |
+|---|---|---|---|---|---|
+| 1 million | 51 MB | 25 MB | 1.8 s | 0.4 s | 0.35 s |
+| 10 million | 519 MB | 253 MB | 4.1 s | 2.2 s | 2.7 s |
+
+The frame read back on a hit was equal to the original in both cases, and a
+frame with one column changed was a miss. Peak memory of the whole script at
+10 million rows was 3.8 GB, about seven times the frame: the script holds a
+reference copy, and a miss holds the frame, its Parquet bytes and the frame
+read back from them at the same time.
+
+**A GPU run that is killed and run again**
+([`gpu_crash_resume.py`](benchmarks/gpu_crash_resume.py), `t4-small`, 8,192
+rows in 32 batches). The first Job kills itself with `SIGKILL` after 10
+computed batches, as an out-of-memory kill would; it ended with exit code 137.
+The second Job runs to the end.
+
+| `flush_every` | Computed before the kill | Second Job: hits | Second Job: misses |
+|---|---|---|---|
+| 1 (default) | 10 | 10 | 22 |
+| 8 | 10 | 8 | 24 |
+
+With the default, every batch finished before the kill was kept. With
+`flush_every=8`, the two batches still held in memory were lost and computed
+again, which is the documented trade-off.
+
 ## Measurements
 
 Single runs of the example on 2026-11-26, on `cpu-basic` Jobs, with 24-byte
