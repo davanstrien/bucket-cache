@@ -3,6 +3,8 @@ name = "bucket-cache"
 version = "0.1.0"
 description = "Proof of concept: a function-result cache decorator stored in a Hugging Face Bucket"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "Daniel van Strien" }
 ]

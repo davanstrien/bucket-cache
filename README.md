@@ -356,3 +356,7 @@ BUCKET_CACHE_TEST_LOCATION=hf://buckets/<username>/<bucket>/bucket-cache-tests u
 
 Those cover behaviour the in-memory filesystem cannot show: an entry written or
 deleted by another process while this one is running, and a missing bucket.
+
+## Licence
+
+[MIT](LICENSE)
