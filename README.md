@@ -271,6 +271,8 @@ def label(text: str) -> dict: ...
 Results held in memory are uploaded when 20 have collected, when the process
 exits normally (including after an unhandled exception), and when you call
 `label.flush()`. Until then, the same process still gets them back as hits.
+Results are also uploaded early once the held ones add up to `flush_bytes`
+(256 MB by default), so large results cannot fill the memory first.
 
 100 new results from a `cpu-basic` Job, one run each on 2026-11-26, with a
 function that takes no time:
@@ -371,8 +373,10 @@ Left out, on purpose, until there is a real use for them:
 
 - **Helpers on methods.** A decorated method works, with `self` hashed by its
   attributes, but `cache_path` and `is_cached` do not bind `self`.
-- **Size or age limits.** There is no LRU and no expiry. A bucket has no cheap
-  "last read" record, so eviction would add a write to every hit.
+- **A maximum cache size.** `functools.lru_cache(maxsize=...)` drops the least
+  recently used entry when it is full. Here nothing is dropped: a bucket has no
+  cheap "last read" record, so tracking use would add a write to every hit.
+  Old entries are removed by deleting a version folder.
 - **An in-process memory layer.** Each call goes to the bucket.
 - **Batching of small entries into one object.** `flush_every` batches the
   upload; each result is still its own object.

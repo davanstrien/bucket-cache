@@ -167,6 +167,7 @@ def bucket_cache(
     name: str | None = None,
     key: Callable[..., Any] | None = None,
     flush_every: int = 1,
+    flush_bytes: int = 256 * 1024 * 1024,
 ) -> Callable[[Callable], Callable]:
     """Cache a function's results as objects under ``location``.
 
@@ -195,6 +196,9 @@ def bucket_cache(
             a bucket. Held results are also uploaded when the process exits
             normally and when ``flush()`` is called. A process that is killed
             loses the results it was still holding.
+        flush_bytes: With ``flush_every`` above 1, also upload as soon as the
+            held results add up to this many bytes (256 MB by default), so
+            large results cannot fill the memory before the count is reached.
 
     The decorated function gains ``cache_path(*args, **kwargs)``,
     ``is_cached(*args, **kwargs)``, ``cache_info()``, ``flush()`` and the
@@ -307,7 +311,8 @@ def bucket_cache(
             data = chosen_serializer.dumps(result)
             if flush_every > 1:
                 pending[path] = data
-                if len(pending) >= flush_every:
+                held_bytes = sum(len(held) for held in pending.values())
+                if len(pending) >= flush_every or held_bytes >= flush_bytes:
                     flush()
             else:
                 filesystem.pipe_file(path, data)

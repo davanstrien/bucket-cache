@@ -392,3 +392,17 @@ def test_flush_uploads_what_is_still_held(location):
     other_session = make_square(location, [])
     assert other_session(4) == {"x": 4, "square": 16}
     assert other_session.cache_info() == (1, 0)
+
+
+def test_flush_bytes_uploads_before_the_count_is_reached(location):
+    @bucket_cache(location, name="payload", serializer="bytes", flush_every=100, flush_bytes=1000)
+    def payload(n: int) -> bytes:
+        return b"x" * 400
+
+    filesystem, _ = fsspec.core.url_to_fs(location)
+    payload(1)
+    payload(2)
+    assert filesystem.exists(payload.cache_path(1)) is False
+    payload(3)  # 1,200 bytes held, above the limit of 1,000
+    assert filesystem.exists(payload.cache_path(1)) is True
+    assert filesystem.exists(payload.cache_path(3)) is True
