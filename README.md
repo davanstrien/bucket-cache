@@ -166,7 +166,7 @@ A hit is one download of the entry. A miss is one request that returns "not
 found", then the function, then an upload. The first call in a process also
 checks that the bucket exists; if it does not, the call raises before the
 function runs. From a `cpu-basic` Job with small JSON results that was
-about 110 ms per hit and 350 ms per miss; see [Measurements](#measurements).
+about 70 ms per hit and 320 ms per miss; see [Measurements](#measurements).
 
 This suits functions that take seconds or longer. For work that takes
 milliseconds per item, cache a function that processes a batch or a shard, not
@@ -194,19 +194,34 @@ logs.
 
 ## Measurements
 
-One run of the example on 2026-11-26: three `cpu-basic` Jobs in sequence, the
-same location, `SECONDS_PER_ITEM=0` so the time is cache overhead only. Results
-are 24-byte JSON objects.
+Single runs of the example on 2026-11-26, on `cpu-basic` Jobs, with 24-byte
+JSON results.
+
+**Three Jobs in sequence**, the same location, `SECONDS_PER_ITEM=0` so the time
+is cache overhead only:
 
 | Job | Items | Hits | Misses | Seconds | Per call |
 |---|---|---|---|---|---|
-| 1, empty cache | 20 | 0 | 20 | 6.9 | about 350 ms per miss |
-| 2, 10 new items | 30 | 20 | 10 | 7.4 | mixed |
-| 3, all cached | 30 | 30 | 0 | 3.3 | about 110 ms per hit |
+| 1, empty cache | 20 | 0 | 20 | 6.4 | about 320 ms per miss |
+| 2, 10 new items | 30 | 20 | 10 | 4.9 | mixed |
+| 3, all cached | 30 | 30 | 0 | 2.1 | about 70 ms per hit |
 
-Two sessions on a laptop sharing a location were also checked the same day
-(6 misses, then 6 hits and 3 misses). Laptop calls were slower: about 0.6 s per
-hit and 2.4 s per miss on home wifi.
+**Two Jobs at the same time**, 70 items at one second each, 30 already cached.
+Job B started 15 seconds after Job A and walked the items in the same order:
+
+| Job | Hits | Misses | Seconds |
+|---|---|---|---|
+| A | 30 | 40 | 59.7 |
+| B | 43 | 27 | 41.4 |
+
+Job B read 13 entries that Job A wrote while B was running. It then caught up
+with A, and from that point both Jobs computed the same 27 items. This is the
+duplicate work described above, in its worst case: two Jobs that process the
+same items in the same order. Jobs that split their inputs do not meet it.
+
+Two sessions on a laptop sharing a location were also checked (6 misses, then
+6 hits and 3 misses). Laptop calls were slower: about 0.6 s per hit and 2.4 s
+per miss on home wifi, measured before the read path changed.
 
 These are single runs with tiny values. They show the order of magnitude, and
 say nothing about large results or many parallel writers.
